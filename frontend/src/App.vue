@@ -38,6 +38,10 @@ const i18n = {
     projects: '项目',
     confirmDelete: '确定要删除 {count} 个 node_modules？\n\n此操作不可恢复！',
     confirmDeleteSingle: '确定要删除这个 node_modules？\n\n此操作不可恢复！',
+    deleteProgress: '正在删除',
+    deleteSuccess: '删除成功！释放了 {size} 空间',
+    deleteError: '删除出错',
+    deleteFailed: '部分删除失败',
     language: '语言',
     settings: '设置',
     donate: '支持作者',
@@ -81,6 +85,10 @@ const i18n = {
     projects: 'projects',
     confirmDelete: 'Delete {count} node_modules?\n\nThis cannot be undone!',
     confirmDeleteSingle: 'Delete this node_modules?\n\nThis cannot be undone!',
+    deleteProgress: 'Deleting',
+    deleteSuccess: 'Deleted! Freed {size}',
+    deleteError: 'Delete error',
+    deleteFailed: 'Some deletions failed',
     language: 'Language',
     settings: 'Settings',
     donate: 'Donate',
@@ -146,6 +154,45 @@ const sortOrder = ref<SortOrder>('desc')
 
 const USDT_ADDRESS = 'TEKdbHeQez6ry5MbjHz7S6tAFTuLCJTVGp'
 const TELEGRAM_ID = 'john523100'
+
+// 删除进度状态
+const deleteProgress = ref({
+  current: 0,
+  total: 0,
+  currentPath: ''
+})
+
+// 确认弹窗状态
+const confirmDialog = ref({
+  show: false,
+  message: '',
+  onConfirm: () => {}
+})
+
+function showConfirm(message: string, onConfirm: () => void) {
+  confirmDialog.value = { show: true, message, onConfirm }
+}
+
+function handleConfirm() {
+  confirmDialog.value.onConfirm()
+  confirmDialog.value.show = false
+}
+
+function handleCancel() {
+  confirmDialog.value.show = false
+}
+
+// 通知状态
+const notification = ref({
+  show: false,
+  type: 'success' as 'success' | 'error',
+  message: ''
+})
+
+function showNotification(type: 'success' | 'error', message: string) {
+  notification.value = { show: true, type, message }
+  setTimeout(() => { notification.value.show = false }, 4000)
+}
 
 // 进度状态
 const scanProgress = ref<ScanProgress>({
@@ -295,46 +342,68 @@ function selectByDays() {
   selectedProjects.value = new Set(selectedProjects.value)
 }
 
-async function deleteSelected() {
+function deleteSelected() {
   if (selectedProjects.value.size === 0) return
 
   const count = selectedProjects.value.size
   const msg = t.value.confirmDelete.replace('{count}', String(count))
-  if (!confirm(msg)) return
+  
+  showConfirm(msg, async () => {
+    isDeleting.value = true
+    deleteProgress.value = { current: 0, total: count, currentPath: '' }
 
-  isDeleting.value = true
-
-  try {
-    const paths = Array.from(selectedProjects.value)
-    const result = await DeleteNodeModules(paths)
-    
-    if (result.success) {
-      projects.value = projects.value.filter(p => !selectedProjects.value.has(p.nodeModulesPath))
-      selectedProjects.value.clear()
-      selectedProjects.value = new Set(selectedProjects.value)
-      totalSize.value = formatSize(projects.value.reduce((sum, p) => sum + p.size, 0))
+    try {
+      const paths = Array.from(selectedProjects.value)
+      const result = await DeleteNodeModules(paths)
+      
+      if (result.success) {
+        projects.value = projects.value.filter(p => !selectedProjects.value.has(p.nodeModulesPath))
+        selectedProjects.value.clear()
+        selectedProjects.value = new Set(selectedProjects.value)
+        totalSize.value = formatSize(projects.value.reduce((sum, p) => sum + p.size, 0))
+        showNotification('success', t.value.deleteSuccess.replace('{size}', result.freedSizeStr))
+      } else {
+        // 部分成功，也要更新列表
+        projects.value = projects.value.filter(p => !selectedProjects.value.has(p.nodeModulesPath))
+        selectedProjects.value.clear()
+        selectedProjects.value = new Set(selectedProjects.value)
+        totalSize.value = formatSize(projects.value.reduce((sum, p) => sum + p.size, 0))
+        showNotification('error', `${t.value.deleteFailed}: ${result.message}`)
+      }
+    } catch (err) {
+      console.error(err)
+      showNotification('error', `${t.value.deleteError}: ${err}`)
+    } finally {
+      isDeleting.value = false
+      deleteProgress.value = { current: 0, total: 0, currentPath: '' }
     }
-  } catch (err) {
-    console.error(err)
-  } finally {
-    isDeleting.value = false
-  }
+  })
 }
 
-async function deleteSingle(project: NodeProject) {
-  if (!confirm(t.value.confirmDeleteSingle)) return
+function deleteSingle(project: NodeProject) {
+  showConfirm(t.value.confirmDeleteSingle, async () => {
+    isDeleting.value = true
+    deleteProgress.value = { current: 0, total: 1, currentPath: project.path }
 
-  try {
-    const result = await DeleteNodeModules([project.nodeModulesPath])
-    if (result.success) {
-      projects.value = projects.value.filter(p => p.nodeModulesPath !== project.nodeModulesPath)
-      selectedProjects.value.delete(project.nodeModulesPath)
-      selectedProjects.value = new Set(selectedProjects.value)
-      totalSize.value = formatSize(projects.value.reduce((sum, p) => sum + p.size, 0))
+    try {
+      const result = await DeleteNodeModules([project.nodeModulesPath])
+      if (result.success) {
+        projects.value = projects.value.filter(p => p.nodeModulesPath !== project.nodeModulesPath)
+        selectedProjects.value.delete(project.nodeModulesPath)
+        selectedProjects.value = new Set(selectedProjects.value)
+        totalSize.value = formatSize(projects.value.reduce((sum, p) => sum + p.size, 0))
+        showNotification('success', t.value.deleteSuccess.replace('{size}', result.freedSizeStr))
+      } else {
+        showNotification('error', `${t.value.deleteFailed}: ${result.message}`)
+      }
+    } catch (err) {
+      console.error(err)
+      showNotification('error', `${t.value.deleteError}: ${err}`)
+    } finally {
+      isDeleting.value = false
+      deleteProgress.value = { current: 0, total: 0, currentPath: '' }
     }
-  } catch (err) {
-    console.error(err)
-  }
+  })
 }
 
 async function openFolder(path: string) {
@@ -409,15 +478,68 @@ onMounted(async () => {
   EventsOn('scan:progress', (progress: ScanProgress) => {
     scanProgress.value = progress
   })
+
+  // 监听删除进度
+  EventsOn('delete:progress', (progress: { current: number, total: number, path: string }) => {
+    deleteProgress.value = {
+      current: progress.current,
+      total: progress.total,
+      currentPath: progress.path
+    }
+  })
 })
 
 onUnmounted(() => {
   EventsOff('scan:progress')
+  EventsOff('delete:progress')
 })
 </script>
 
 <template>
   <div class="app">
+    <!-- 通知 -->
+    <Transition name="slide">
+      <div v-if="notification.show" class="notification" :class="notification.type">
+        <span v-if="notification.type === 'success'">✓</span>
+        <span v-else>✕</span>
+        {{ notification.message }}
+      </div>
+    </Transition>
+
+    <!-- 确认弹窗 -->
+    <div class="modal-overlay" v-if="confirmDialog.show" @click.self="handleCancel">
+      <div class="modal confirm-modal">
+        <div class="modal-header">
+          <span>⚠️ {{ currentLang === 'zh' ? '确认' : 'Confirm' }}</span>
+        </div>
+        <div class="modal-body">
+          <p class="confirm-message">{{ confirmDialog.message }}</p>
+          <div class="confirm-btns">
+            <button class="btn ghost" @click="handleCancel">{{ t.cancel }}</button>
+            <button class="btn danger" @click="handleConfirm">{{ t.delete }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 删除进度弹窗 -->
+    <div class="modal-overlay" v-if="isDeleting && deleteProgress.total > 0">
+      <div class="modal delete-modal">
+        <div class="modal-header">
+          <span>{{ t.deleteProgress }}</span>
+        </div>
+        <div class="modal-body">
+          <div class="delete-progress-info">
+            <span class="progress-num">{{ deleteProgress.current }} / {{ deleteProgress.total }}</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill" :style="{ width: (deleteProgress.current / deleteProgress.total * 100) + '%' }"></div>
+          </div>
+          <div class="progress-path">{{ shortenPath(deleteProgress.currentPath) }}</div>
+        </div>
+      </div>
+    </div>
+
     <!-- 顶栏 -->
     <header class="topbar">
       <div class="topbar-left">
@@ -1355,5 +1477,105 @@ onUnmounted(() => {
 
 .telegram-link:hover {
   background: rgba(41, 182, 246, 0.15);
+}
+
+/* 通知 */
+.notification {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  padding: 12px 20px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.notification.success {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+}
+
+.notification.error {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: #fff;
+}
+
+.slide-enter-active,
+.slide-leave-active {
+  transition: all 0.3s ease;
+}
+
+.slide-enter-from,
+.slide-leave-to {
+  opacity: 0;
+  transform: translateX(30px);
+}
+
+/* 确认弹窗 */
+.confirm-modal {
+  min-width: 320px;
+}
+
+.confirm-message {
+  color: #ccc;
+  font-size: 14px;
+  line-height: 1.6;
+  margin-bottom: 20px;
+  white-space: pre-line;
+}
+
+.confirm-btns {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+.confirm-btns .btn {
+  min-width: 80px;
+}
+
+/* 删除进度弹窗 */
+.delete-modal {
+  min-width: 300px;
+}
+
+.delete-progress-info {
+  text-align: center;
+  margin-bottom: 12px;
+}
+
+.progress-num {
+  font-size: 24px;
+  font-weight: 700;
+  color: #8b5cf6;
+}
+
+.progress-bar {
+  height: 8px;
+  background: #252530;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  border-radius: 4px;
+  transition: width 0.3s ease;
+}
+
+.progress-path {
+  font-size: 11px;
+  color: #666;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
